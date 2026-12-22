@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#0b1418"/>
+  <rect x="3" y="3" width="58" height="58" rx="12" fill="none" stroke="#2dd4bf" stroke-opacity="0.55"/>
+  <text x="32" y="39" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="21" font-weight="700" fill="#2dd4bf">$_$</text>
+</svg>
