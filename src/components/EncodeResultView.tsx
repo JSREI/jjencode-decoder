@@ -1,8 +1,11 @@
 import { Alert, Button, Space, Table, Tag, Typography } from 'antd'
 import { CopyOutlined } from '@ant-design/icons'
 import type { EncodedChar, EncodeResult } from '../core/types'
+import type { RoundTrip } from '../core/roundtrip'
 import { CipherView } from './CipherView'
 import { copyToClipboard } from './Inputs'
+import { RoundTripPanel } from './RoundTripPanel'
+import { CharDistribution, EncodeSummary } from './CharDistribution'
 
 const { Text } = Typography
 
@@ -18,7 +21,7 @@ const BRANCH_LABEL: Record<EncodedChar['branch'], string> = {
   hex: '\\u 转义',
 }
 
-/** 只编译不执行：用 Function 构造器检查密文语法 */
+/** 只编译不执行：用 Function 构造器检查外层密文语法 */
 export function checkCipherSyntax(cipher: string): boolean {
   try {
     // eslint-disable-next-line no-new-func
@@ -29,8 +32,10 @@ export function checkCipherSyntax(cipher: string): boolean {
   }
 }
 
-export function EncodeResultView({ result }: { result: EncodeResult }) {
+export function EncodeResultView({ result, roundTrip }: { result: EncodeResult; roundTrip: RoundTrip | null }) {
   const syntaxOk = result.cipher ? checkCipherSyntax(result.cipher) : false
+  const runnable = roundTrip ? roundTrip.syntaxError === null : false
+  const lossyCount = result.chars.filter((c) => c.lossy).length
 
   return (
     <>
@@ -38,12 +43,24 @@ export function EncodeResultView({ result }: { result: EncodeResult }) {
         <Alert key={warning} type="warning" showIcon title={warning} style={{ marginBottom: 10 }} />
       ))}
 
-      <div className="section" style={{ marginTop: 16 }}>
+      <div className="section">
+        <EncodeSummary result={result} />
+      </div>
+
+      <div className="section">
         <h3 className="section-title">
           <span className="dot" />
           生成的密文
           <Tag color="cyan">{result.cipher.length} 字符</Tag>
-          {syntaxOk ? <Tag color="green">语法合法</Tag> : <Tag color="red">语法不合法</Tag>}
+          {syntaxOk ? <Tag color="green">外层可解析</Tag> : <Tag color="red">外层语法错误</Tag>}
+          {result.cipher ? (
+            runnable ? (
+              <Tag color="green">可执行</Tag>
+            ) : (
+              <Tag color="orange">执行会报错</Tag>
+            )
+          ) : null}
+          {lossyCount ? <Tag color="orange">{lossyCount} 个有损字符</Tag> : null}
         </h3>
         <CipherView text={result.cipher} maxLength={8000} empty="（还没有生成密文）" />
         <Space style={{ marginTop: 10 }} wrap>
@@ -59,6 +76,19 @@ export function EncodeResultView({ result }: { result: EncodeResult }) {
             密文可以直接粘到浏览器控制台执行——所以不要执行来路不明的 jjencode 密文。
           </Text>
         </Space>
+        {syntaxOk && !runnable ? (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginTop: 10 }}
+            title="外层能编译，但真正执行时仍会失败"
+            description="因为缺陷出在第一次 Function 求值的内层字符串上：外层密文只是一串字符串拼接，JS 引擎只有把内层函数体再解析一次时才会报错。"
+          />
+        ) : null}
+      </div>
+
+      <div className="section">
+        <RoundTripPanel source={result.source} result={roundTrip} />
       </div>
 
       <div className="section">
@@ -67,7 +97,10 @@ export function EncodeResultView({ result }: { result: EncodeResult }) {
           每个字符怎么被编码
           <span className="panel-hint">共 {result.chars.length} 个字符</span>
         </h3>
-        <EncodeCharTable chars={result.chars} />
+        <CharDistribution chars={result.chars} />
+        <div style={{ marginTop: 12 }}>
+          <EncodeCharTable chars={result.chars} />
+        </div>
       </div>
     </>
   )
@@ -92,6 +125,7 @@ function EncodeCharTable({ chars }: { chars: EncodedChar[] }) {
       scroll={{ y: 340 }}
       dataSource={rows}
       rowKey="key"
+      rowClassName={(record) => (record.lossy ? 'row-warn' : '')}
       columns={[
         { title: '#', dataIndex: 'index', width: 46 },
         { title: '字符', dataIndex: 'display', width: 56 },

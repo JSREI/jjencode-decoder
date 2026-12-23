@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { Tabs, Tag } from 'antd'
 import { analyze } from './core/analyze'
 import { DEFAULT_GV, encode } from './core/encode'
+import { checkRoundTrip } from './core/roundtrip'
 import type { DecodedChar, DictEntry, Stage } from './core/types'
 import type { Highlight } from './components/CipherView'
 import { AnalysisView } from './components/AnalysisView'
 import { DecodeInput, EncodeInput, isValidGv, SAMPLE_SOURCES } from './components/Inputs'
 import { EncodeResultView } from './components/EncodeResultView'
 import { PrincipleTab } from './components/PrincipleTab'
+import { StagePlayer, StructureRibbon } from './components/StructureRibbon'
 
 type TabKey = 'decode' | 'encode' | 'principle'
 
@@ -26,6 +28,7 @@ export function App() {
 
   const analysis = useMemo(() => analyze(cipherInput), [cipherInput])
   const encodeResult = useMemo(() => encode(source, isValidGv(gv) ? gv : DEFAULT_GV), [source, gv])
+  const roundTrip = useMemo(() => checkRoundTrip(source, encodeResult.cipher), [source, encodeResult.cipher])
 
   const activeStage = analysis.stages.find((stage) => stage.id === activeStageId) ?? null
   const activeDict = analysis.dict.find((entry) => entry.key === activeDictKey) ?? null
@@ -49,6 +52,12 @@ export function App() {
   const inspect = (sourceText: string, gvName: string) => {
     setCipherInput(encode(sourceText, isValidGv(gvName) ? gvName : DEFAULT_GV).cipher)
     setTab('decode')
+  }
+
+  const pickStage = (stageId: string | null) => {
+    setActiveStageId(stageId)
+    setActiveDictKey(null)
+    setActiveCharIndex(null)
   }
 
   return (
@@ -93,23 +102,41 @@ export function App() {
                   onSample={(sample) => setCipherInput(encode(sample.source, DEFAULT_GV).cipher)}
                 />
                 {cipherInput.trim() ? (
-                  <AnalysisView
-                    analysis={analysis}
-                    highlight={highlight}
-                    activeStageId={activeStageId}
-                    onStage={(stage: Stage | null) => {
-                      setActiveStageId(stage?.id ?? null)
-                      setActiveDictKey(null)
-                    }}
-                    activeDictKey={activeDictKey}
-                    onDict={(entry: DictEntry | null) => {
-                      setActiveDictKey(entry?.key ?? null)
-                      setActiveStageId(null)
-                    }}
-                    activeCharIndex={activeCharIndex}
-                    onChar={setActiveCharIndex}
-                    activeChar={activeChar}
-                  />
+                  <>
+                    {analysis.stages.length ? (
+                      <div className="section">
+                        <StructureRibbon
+                          analysis={analysis}
+                          activeStageId={activeStageId}
+                          onStage={pickStage}
+                        />
+                      </div>
+                    ) : null}
+                    {analysis.stages.length ? (
+                      <div className="section">
+                        <StagePlayer
+                          analysis={analysis}
+                          activeStageId={activeStageId}
+                          onStage={pickStage}
+                        />
+                      </div>
+                    ) : null}
+                    <AnalysisView
+                      analysis={analysis}
+                      highlight={highlight}
+                      activeStageId={activeStageId}
+                      onStage={(stage: Stage | null) => pickStage(stage?.id ?? null)}
+                      activeDictKey={activeDictKey}
+                      onDict={(entry: DictEntry | null) => {
+                        setActiveDictKey(entry?.key ?? null)
+                        setActiveStageId(null)
+                        setActiveCharIndex(null)
+                      }}
+                      activeCharIndex={activeCharIndex}
+                      onChar={setActiveCharIndex}
+                      activeChar={activeChar}
+                    />
+                  </>
                 ) : (
                   <div className="section dim" style={{ fontSize: 13 }}>
                     把一段 jjencode 密文贴进上面，或点一个示例：示例会先被编码成密文，再送进分析器，于是能看到完整流程。
@@ -131,7 +158,7 @@ export function App() {
                   onInspect={() => inspect(source, gv)}
                   canInspect={encodeResult.cipher.length > 0}
                 />
-                <EncodeResultView result={encodeResult} />
+                <EncodeResultView result={encodeResult} roundTrip={roundTrip} />
               </>
             ),
           },

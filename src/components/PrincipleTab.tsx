@@ -74,14 +74,39 @@ $.$($.$($.$$+"\\""+payload+"\\"")())();    // 6. 两次 Function 调用`}</pre>
       </p>
       <p>于是整个页面不需要后端，打开它也不会执行任何密文。</p>
 
-      <h2>七、已知边界</h2>
+      <h2>七、原编码器会失真，但原因不是“控制字符”</h2>
+      <p>
+        参考编码器给每个字符写一段转义，片段之间用 <span className="inline-code">+</span> 连接，
+        拼成 <span className="inline-code">return"…"</span> 里的字面量内容。转义的<strong>位数不固定</strong>，
+        所以相邻字符会互相影响：
+      </p>
+      <ul>
+        <li>
+          <strong>八进制被并位</strong>：<span className="inline-code">\11</span>（制表符）后面紧跟一个八进制数字，
+          会被读成 <span className="inline-code">\110</span>，也就是 <span className="inline-code">"H"</span>。
+          制表符本身没问题，出问题的是它后面那位数字；
+        </li>
+        <li>
+          <strong>少写前导零</strong>：U+0080–U+0FFF 会写成 <span className="inline-code">\ua0</span>、
+          <span className="inline-code">\u800</span>。后面若紧跟十六进制数字（<span className="inline-code">\u800b</span>
+          → U+800B「耋」）就静默变成别的字符；否则浏览器直接报
+          <span className="inline-code">Invalid Unicode escape sequence</span>；
+        </li>
+        <li>
+          <strong>DEL 与 C0 本身无害</strong>：DEL(0x7f) 走“原样保留”分支，其余 C0 走八进制转义，
+          单独出现时都能正确还原——这版工具原来把它们标成“语法错误”，是错的；
+        </li>
+      </ul>
+      <p>
+        上面每条都能在「加密」页的<strong>往返校验</strong>里看到实证：它把密文解码回来、逐字符比对输入，
+        再用 acorn 解析内层 <span className="inline-code">return"…"</span>，报告真实浏览器会不会报错。
+        全程不执行任何密文。
+      </p>
+
+      <h2>八、已知边界</h2>
       <ul>
         <li>只解析标准结构。变量改名能自动识别，但语句被删改、payload 被裁剪时只给结构提示；</li>
-        <li>
-          原始编码器对 U+0080–U+0FFF 会生成 <span className="inline-code">\ua0</span> 这类少写前导零的转义，
-          密文在真实浏览器里会语法报错——这里会标注并按原意补零还原；
-        </li>
-        <li>DEL(0x7f) 与部分 C0 控制字符会被原样写进字符串，同样语法报错；</li>
+        <li>解码器按浏览器真实语义解析转义（并位、补零都会照做），所以能和真实执行结果对齐；</li>
         <li>不处理“回文版”（palindrome）变体。</li>
       </ul>
       <p className="dim" style={{ fontSize: 12 }}>

@@ -79,26 +79,57 @@ export interface EncodeResult {
 export const DEFAULT_GV = '$';
 
 /**
- * 判断单个字符在参考实现下是否会被弄坏。
+ * 判断「这个字符的转义会被下一位吞掉」。
  *
- * 参考实现对 `"` 和 `\` 的分支写的是 `s += "\\\\\\" + char.toString(16)`，
- * 生成的是字面量 `\\\"` / `\\\\`。经两次字符串反转义后：
- *   - `"` 恰好还原成 `\"`，可以穿过第二层 Function 的字符串，结果正确；
- *   - 但 `\` 生成的四反斜杠会还原成两个反斜杠，第二层 Function 再把 `\\` 解释成 `\`，
- *     也就是原本 1 个反斜杠变成 1 个反斜杠——看似无损，实际只有当源码里反斜杠成对出现时才稳。
- * 另外 0x7f(DEL) 与 0x01..0x08 等控制字符会被投进“原样保留”的标点分支，
- * 直接塞进字符串字面量里，任何解析器都会报错。
+ * jjencode 把每个字符写成一段转义，片段之间用 + 连起来，最终拼成
+ * `return"…"` 里的字面量内容。真正的 JS 解析器会按 ECMAScript 规则读
+ * 这些转义，而**转义的位数不是固定的**：
+ *
+ *   - 八进制 `\NN`：最多 3 位，首位 4-7 时最多 2 位。所以 `\11`（制表符）
+ *     后面紧跟一个八进制数字，就会被并成 `\11X`，变成一个别的字符；
+ *   - `\uHHHH`：原始编码器对 U+0080..U+0FFF 不补零，只写 `\u800`。
+ *     这要么在位数为 4 之前遇到非十六进制字符（语法错误），
+ *     要么吞掉后面的十六进制数字（`\u800b` 变成 U+800B「耋」）。
+ *
+ * 注意：DEL(0x7f)、U+0009、U+000D 这类字符本身并没有问题——它们要么走
+ * “原样保留”分支，要么写成合法的八进制转义；只有“后面紧跟能延长转义的
+ * 数字”时才真的出错。U+000A/U+000D 是例外：源码里本来就不能有裸换行，
+ * 那属于输入非法，不是编码器的问题。
  */
-function lossReason(code: number): string | null {
-  if (code === 0x7f) return 'DEL (0x7f) 落在“原样保留”分支，会被直接写进字符串字面量，语法错误';
-  if (code >= 0x01 && code <= 0x08) return 'C0 控制字符落在“原样保留”分支，会被直接写进字符串字面量，语法错误';
-  if (code === 0x0b || code === 0x0c) return '垂直制表/换页符落在“原样保留”分支，会被直接写进字符串字面量，语法错误';
-  return null;
-}
+function absorptionReason(
+  branch: CharBranch,
+  digitText: string,
+  next: number | null,
+): string | null {
+  const show = (c: number) =>
+    c === 0x0a ? '\\n' : c === 0x0d ? '\\r' : c === 0x09 ? '\\t' : String.fromCharCode(c);
+  const isOctalDigit = (c: number | null) => c !== null && c >= 0x30 && c <= 0x37;
+  const isHexDigit = (c: number | null) =>
+    c !== null &&
+    ((c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66) || (c >= 0x41 && c <= 0x46));
 
-/** U+0080..U+0FFF 的 \\uXXXX 不足四位，原始编码器不会补零 */
-function hasPaddedUnicodeBug(code: number): boolean {
-  return code >= 0x80 && code <= 0x0fff;
+  // 只有 octal / hex 两种分支会生成“位数可变”的转义
+  if (branch === 'octal') {
+    const maxWidth = digitText[0] <= '3' ? 3 : 2;
+    if (digitText.length < maxWidth && isOctalDigit(next)) {
+      const merged = digitText + String.fromCharCode(next!);
+      return `八进制转义 \\${digitText} 后面紧跟数字 ${show(next!)}，会被并成 \\${merged}，还原成 U+${parseInt(merged, 8).toString(16).toUpperCase()}`;
+    }
+    return null;
+  }
+
+  if (branch === 'hex' && digitText.length < 4) {
+    // U+0080..U+0FFF 少写前导零
+    if (isHexDigit(next)) {
+      const merged = digitText + String.fromCharCode(next!);
+      return `\\u${digitText} 少写前导零（U+0080..U+0FFF 的已知缺陷），后面的十六进制数字 ${show(
+        next!,
+      )} 会被并进来，变成 U+${parseInt(merged, 16).toString(16).toUpperCase()}`;
+    }
+    return `\\u${digitText} 少写前导零（U+0080..U+0FFF 的已知缺陷），真实浏览器会报 Invalid Unicode escape sequence`;
+  }
+
+  return null;
 }
 
 /**
@@ -123,12 +154,6 @@ export function renderPayloadChars(source: string, gv = DEFAULT_GV): EncodedChar
       lossy: false,
       note: '',
     };
-
-    const reason = lossReason(n);
-    if (reason) {
-      base.lossy = true;
-      base.note = reason;
-    }
 
     if (n === 0x22 || n === 0x5c) {
       // String.prototype.toString 忽略参数，返回字符本身（与原始实现一致）
@@ -186,12 +211,14 @@ export function renderPayloadChars(source: string, gv = DEFAULT_GV): EncodedChar
       base.digits = [...hex].map((c) => parseInt(c, 16));
       base.raw = '"\\\\u' + hex + '"';
       base.note = `非 ASCII ${n} → \\u${hex}`;
-      if (hasPaddedUnicodeBug(n)) {
-        base.lossy = true;
-        base.note = `码点 U+${n
-          .toString(16)
-          .toUpperCase()} → \\u${hex}：不足四位且原始编码器不补零，生成的密文在真实浏览器里会语法报错；这里按原始意图补零还原`;
-      }
+    }
+
+    // 有损判定放在分支之后：要看这一位的转义会不会被下一位吞掉
+    const nextCode = i + 1 < source.length ? source.charCodeAt(i + 1) : null;
+    const absorbed = absorptionReason(base.branch, base.digitText, nextCode);
+    if (absorbed) {
+      base.lossy = true;
+      base.note = absorbed;
     }
     chars.push(base);
   }
@@ -203,9 +230,12 @@ export function collectWarnings(chars: EncodedChar[]): string[] {
   const warnings: string[] = [];
   const lossy = chars.filter((c) => c.lossy);
   if (lossy.length) {
-    const sample = lossy.slice(0, 4).map((c) => `0x${c.code.toString(16)}`).join('、');
+    const sample = lossy
+      .slice(0, 4)
+      .map((c) => `U+${c.code.toString(16).toUpperCase().padStart(4, '0')}`)
+      .join('、');
     warnings.push(
-      `有 ${lossy.length} 个字符（${sample}${lossy.length > 4 ? ' 等' : ''}）在参考实现下会被弄坏：生成的密文语法错误，或执行后与原源码不一致。`,
+      `有 ${lossy.length} 个字符（${sample}${lossy.length > 4 ? ' 等' : ''}）在参考实现下会失真：转义被相邻数字并位，或补零后语法报错；执行这段密文得不到原源码。`,
     );
   }
   return warnings;

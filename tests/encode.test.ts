@@ -41,9 +41,29 @@ describe('renderPayloadChars', () => {
     expect(chars.find((c) => c.char === ' ')).toBeDefined();
   });
 
-  it('不可打印字符会被标成有损', () => {
+  it('单独出现的 DEL 与 C0 字符并不有损', () => {
+    // 它们要么走“原样保留”分支，要么写成合法的八进制转义，真实浏览器能还原
     const chars = renderPayloadChars('\u0001\u007f');
-    expect(chars.every((c) => c.lossy)).toBe(true);
+    expect(chars.every((c) => !c.lossy)).toBe(true);
+  });
+
+  it('八进制转义后面紧跟数字才算有损', () => {
+    const safe = renderPayloadChars('a\tb');
+    expect(safe.find((c) => c.char === '\t')!.lossy).toBe(false);
+    // \11 后面跟 0，会被并成 \110（H）
+    const broken = renderPayloadChars('a\t0');
+    const tab = broken.find((c) => c.char === '\t')!;
+    expect(tab.lossy).toBe(true);
+    expect(tab.note).toMatch(/\\110/);
+  });
+
+  it('U+0080..U+0FFF 少写前导零：后面是十六进制数字就并位，否则语法错误', () => {
+    const absorbed = renderPayloadChars('\u0800b').find((c) => c.char === '\u0800')!;
+    expect(absorbed.lossy).toBe(true);
+    expect(absorbed.note).toMatch(/耋|U\+800B/);
+    const syntax = renderPayloadChars('\u0800z').find((c) => c.char === '\u0800')!;
+    expect(syntax.lossy).toBe(true);
+    expect(syntax.note).toMatch(/Invalid Unicode escape sequence/);
   });
 });
 
